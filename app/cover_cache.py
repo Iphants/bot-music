@@ -1,9 +1,11 @@
 from __future__ import annotations
 import asyncio
+import hashlib
 import json
 import os
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 import requests
 from mutagen import File as MutagenFile
@@ -15,6 +17,7 @@ from . import config
 BASE_DIR = Path(__file__).resolve().parent
 DATA_DIR = BASE_DIR / "data"
 COVER_URL = DATA_DIR / "cover_urls.json"
+DEFAULT_COVER_BASE_URL = "https://art.kaname.my.id/"
 CATBOX_API = "https://catbox.moe/user/api.php"
 UPLOAD_TIMEOUT = 15
 JEDA_MIN = 1.0
@@ -60,7 +63,40 @@ def _detect_mime_ext(cover_bytes: bytes) -> tuple[str, str]:
         return "cover.png", "image/png"
     if cover_bytes[:4] == b"RIFF" and cover_bytes[8:12] == b"WEBP":
         return "cover.webp", "image/webp"
+    if cover_bytes.startswith((b"GIF87a", b"GIF89a")):
+        return "cover.gif", "image/gif"
     return "cover.jpg", "image/jpeg"
+
+
+def _cover_public_dir() -> Path:
+    custom = os.environ.get("COVER_PUBLIC_DIR")
+    if custom:
+        return Path(custom)
+    return config.music_root_dir() / "covers"
+
+
+def _cover_base_url() -> str:
+    base = os.environ.get("COVER_BASE_URL", DEFAULT_COVER_BASE_URL).strip()
+    return base.rstrip("/") + "/"
+
+
+def _publish_locally(cover_bytes: bytes) -> str | None:
+    try:
+        pub_dir = _cover_public_dir()
+        pub_dir.mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256(cover_bytes).hexdigest()
+        detected_name, _ = _detect_mime_ext(cover_bytes)
+        ext = Path(detected_name).suffix.lower()
+        filename = f"{digest}{ext}"
+        dest = pub_dir / filename
+        if not dest.exists():
+            tmp = pub_dir / f".{filename}.tmp"
+            tmp.write_bytes(cover_bytes)
+            tmp.replace(dest)
+        return f"{_cover_base_url()}{quote(filename)}"
+    except OSError as e:
+        print(f"[COVER CACHE] publish lokal gagal, fallback catbox: {e}")
+        return None
 
 
 def _ekstra_cover(full_path: Path):
@@ -113,14 +149,17 @@ async def _prosses_key(key: str, full_path: Path, mtime):
     if not cover_bytes:
         return None
 
-    async with _sem_upload:
-        sisa = JEDA_MIN - (time.time() - _last_up)
-        if sisa > 0:
-            await asyncio.sleep(sisa)
+    loop = asyncio.get_running_loop()
+    url = await loop.run_in_executor(None, _publish_locally, cover_bytes)
 
-        loop = asyncio.get_running_loop()
-        url = await loop.run_in_executor(None, _up_catbox, cover_bytes, filename)
-        _last_up = time.time()
+    if not url:
+        async with _sem_upload:
+            sisa = JEDA_MIN - (time.time() - _last_up)
+            if sisa > 0:
+                await asyncio.sleep(sisa)
+
+            url = await loop.run_in_executor(None, _up_catbox, cover_bytes, filename)
+            _last_up = time.time()
 
     if not url:
         return None
@@ -143,7 +182,13 @@ async def resolve_cover(file_rel):
     key = _key_dari(file_rel)
     cache = _load_cache()
     entri = cache.get(key)
-    if isinstance(entri, dict) and entri.get("mtime") == mtime and entri.get("url"):
+    base_url = _cover_base_url()
+    if (
+        isinstance(entri, dict)
+        and entri.get("mtime") == mtime
+        and isinstance(entri.get("url"), str)
+        and entri["url"].startswith(base_url)
+    ):
         return entri["url"]
 
     if key in _inflight:
