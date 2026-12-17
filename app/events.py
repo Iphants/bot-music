@@ -1,10 +1,10 @@
 from __future__ import annotations
 import asyncio
+import sys
 import traceback
 import discord
 from discord.ext import commands
-from . import config, music_cache, player, runtime, state
-from .metadata import get_audio_metadata, get_cover
+from . import db, player, runtime, state
 from .autoalir_store import load_autoalir_state, load_queue, save_queue
 
 
@@ -25,11 +25,11 @@ def setup(bot: commands.Bot) -> None:
             print("history_judul:", state.history_jdul_autoalir)
 
         print(f"Bot {bot.user} on aktif dinyalakan")
-        music_cache.dapetin_cache_file()
+        db.init_db()
 
-        if not getattr(state, "cache_preload_started", False):
-            state.cache_preload_started = True
-            asyncio.create_task(preload_cache_async())
+        if not getattr(state, "indexer_started", False):
+            state.indexer_started = True
+            await asyncio.create_subprocess_exec(sys.executable, "-m", "app.indexer")
 
     @bot.event
     async def on_command_error(ctx, error):
@@ -122,32 +122,3 @@ def setup(bot: commands.Bot) -> None:
         ch_id = message.channel.id
         if ch_id in state.last_np_message:
             state.pesan_sejak_np[ch_id] = state.pesan_sejak_np.get(ch_id, 0) + 1
-
-    async def preload_cache_async():
-        base = config.music_root_dir()
-        cache = music_cache.dapetin_cache_file()
-        semua_path = []
-
-        for v in cache.values():
-            semua_path.extend(v)
-        semua_path = list(set(semua_path))
-        print(f"[CACHE] mulai preload {len(semua_path)} lagu")
-
-        for i, file_rel in enumerate(semua_path):
-            try:
-                path = base / file_rel
-                kunci = str(path)
-                if kunci not in state.metadata_cache:
-                    met = get_audio_metadata(path)
-                    if met:
-                        state.metadata_cache[kunci] = met
-                if kunci not in state.cover_cache:
-                    cov = get_cover(path)
-                    if cov:
-                        state.cover_cache[kunci] = cov
-                if i % 10 == 0:
-                    await asyncio.sleep(0)
-            except Exception as e:
-                print(f"[CACHE ERROR] {file_rel} -> {e}")
-
-        print("[CACHE] selesai")

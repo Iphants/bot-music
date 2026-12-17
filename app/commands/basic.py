@@ -75,11 +75,6 @@ def setup(bot: commands.Bot) -> None:
                 "cara pake": "!next",
                 "contoh": "!next",
             },
-            "volume": {
-                "deskripsi": "ngatur volume botnya buat DJ/admin",
-                "cara pake": "!volume <level_volume>",
-                "contoh": "!volume 100",
-            },
             "leave": {
                 "deskripsi": "ngeluarin bot dari voice",
                 "cara pake": "!leave",
@@ -196,7 +191,6 @@ def setup(bot: commands.Bot) -> None:
                     "pick",
                     "refresh",
                     "repeat",
-                    "volume",
                 ]:
                     playback_komand += line
                 elif cmd in [

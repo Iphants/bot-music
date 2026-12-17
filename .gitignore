@@ -12,6 +12,7 @@ bot-env/
 node_modules
 app/data/*.json
 app/data/*.tmp
+app/data/*.db*
 !app/data/.gitkeep
 guard
 guard.exe
@@ -20,3 +21,4 @@ test.py
 structure.txt
 CHANGE_PLAN.md
 poc_*.py
+resep_mie_goreng_telor.txt

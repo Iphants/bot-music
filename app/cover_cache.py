@@ -55,19 +55,33 @@ def _mtime_save(full_path: Path):
         return None
 
 
+def _detect_mime_ext(cover_bytes: bytes) -> tuple[str, str]:
+    if cover_bytes.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "cover.png", "image/png"
+    if cover_bytes[:4] == b"RIFF" and cover_bytes[8:12] == b"WEBP":
+        return "cover.webp", "image/webp"
+    return "cover.jpg", "image/jpeg"
+
+
 def _ekstra_cover(full_path: Path):
     try:
         audio = MutagenFile(full_path)
+        raw = None
         if isinstance(audio, FLAC) and audio.pictures:
-            return audio.pictures[0].data, "cover.jpg"
-        if audio and audio.tags:
+            raw = audio.pictures[0].data
+        elif audio and audio.tags:
             covr = audio.tags.get("covr")
             if covr:
                 first = covr[0] if isinstance(covr, (list, tuple)) else covr
-                return bytes(first), "cover.jpg"
-            for tag in audio.tags.values():
-                if isinstance(tag, APIC):
-                    return tag.data, "cover.jpg"
+                raw = bytes(first)
+            else:
+                for tag in audio.tags.values():
+                    if isinstance(tag, APIC):
+                        raw = tag.data
+                        break
+        if raw:
+            filename, _ = _detect_mime_ext(raw)
+            return raw, filename
     except Exception as e:
         print(f"[COVER CACHE] gagal ekstrak cover: {e}")
     return None, None
@@ -75,9 +89,11 @@ def _ekstra_cover(full_path: Path):
 
 def _up_catbox(cover_bytes: bytes, filename: str = "cover.jpg"):
     try:
+        detected_name, mime = _detect_mime_ext(cover_bytes)
+        filename = filename or detected_name
         resp = requests.post(
             CATBOX_API,
-            files={"fileToUpload": (filename, cover_bytes, "image/jpeg")},
+            files={"fileToUpload": (filename, cover_bytes, mime)},
             data={"reqtype": "fileupload"},
             timeout=UPLOAD_TIMEOUT,
         )

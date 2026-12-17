@@ -7,8 +7,9 @@ import discord
 from collections import Counter, deque
 from functools import partial
 from pathlib import Path
-from discord import FFmpegPCMAudio, PCMVolumeTransformer
+from discord import FFmpegOpusAudio
 from . import config
+from . import music_cache
 from . import runtime
 from . import state
 from .yt import get_audio_source, cari_yt_sp
@@ -270,15 +271,9 @@ def pilih_lagu_auto(guild_id):
         f"dominasi_artist = {dominasi['artist'].most_common(3)}",
     )
 
-    cache = state.file_cache if state.file_cache else {}
-    semua_rel = []
-    for daftar in cache.values():
-        for item in daftar:
-            rel_norm = str(item).replace("\\", "/")
-            if rel_norm not in semua_rel:
-                semua_rel.append(rel_norm)
+    semua_rel = music_cache.semua_lagu()
 
-    debug_autoalir(f"total kandidat mentah dari cache = {len(semua_rel)}")
+    debug_autoalir(f"total kandidat mentah dari DB = {len(semua_rel)}")
 
     kandidat = []
 
@@ -521,12 +516,12 @@ def judul_dasar(rel_path: str) -> str:
 NP_CHAT_THRESHOLD = 9
 
 
-async def update_dashboard(channel, embed):
+async def update_dashboard(channel, embed, force_new: bool = False):
     ch_id = channel.id
     msg_id = state.last_np_message.get(ch_id)
     jumlah = state.pesan_sejak_np.get(ch_id, 0)
 
-    if msg_id and jumlah < NP_CHAT_THRESHOLD:
+    if not force_new and msg_id and jumlah < NP_CHAT_THRESHOLD:
         try:
             msg = await channel.fetch_message(msg_id)
             await msg.edit(embed=embed)
@@ -557,18 +552,21 @@ async def refresh_dashboard_np(guild_id):
         await update_dashboard(channel, embed)
 
 
-def build_audio(source, volume=0.5):
-    before_options = ""
+def build_audio(source, acodec=None, bitrate=128):
+    is_url = isinstance(source, str) and source.startswith(("http://", "https://"))
+    is_opus = acodec == "opus"
+    before_options = (
+        "-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5" if is_url else None
+    )
     options = "-vn -loglevel warning"
-    if isinstance(source, str) and source.startswith(("http://", "https://")):
-        before_options += " -reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5"
-    src = FFmpegPCMAudio(
+    return FFmpegOpusAudio(
         source=source,
+        bitrate=None if is_opus else bitrate,
+        codec="copy" if is_opus else None,
         executable=config.ffmpeg_executable(),
         before_options=before_options,
         options=options,
     )
-    return PCMVolumeTransformer(src, volume=volume)
 
 
 def cancel_idle_leave(guild_id):
@@ -610,12 +608,11 @@ async def replay_c(guild_id, voice_client):
         lagu = state.current_playing.get(guild_id)
         if not lagu or not voice_client or not voice_client.is_connected():
             return
-        vol = state.tingkat_suara.get(guild_id, 0.5)
         if isinstance(lagu, dict):
             fresh = await get_audio_source(lagu["webpage_url"])
-            source = build_audio(fresh["url"], volume=vol)
+            source = build_audio(fresh["url"], acodec=fresh.get("acodec"))
         else:
-            source = build_audio(str(config.music_root_dir() / lagu), volume=vol)
+            source = build_audio(str(config.music_root_dir() / lagu))
 
         voice_client.play(source, after=partial(after_play, guild_id, voice_client))
         state.started_at[guild_id] = time.time()
@@ -677,6 +674,8 @@ async def play_next(guild_id, voice_client):
                 not state.play_queue.get(guild_id)
                 or len(state.play_queue[guild_id]) == 0
             ):
+                state.current_playing.pop(guild_id, None)
+                save_queue(guild_id)
                 print(f"antrian kosong jir untuk guild {guild_id}")
                 schedule_leave(guild_id, voice_client)
                 return
@@ -692,7 +691,6 @@ async def play_next(guild_id, voice_client):
             try:
                 if isinstance(item, dict):
                     title = item["title"]
-                    vol = state.tingkat_suara.get(guild_id, 0.5)
                     if not item.get("webpage_url"):
                         cari = await cari_yt_sp(
                             item.get("title"),
@@ -712,7 +710,7 @@ async def play_next(guild_id, voice_client):
                         fresh = await get_audio_source(item["webpage_url"])
 
                     state.current_playing[guild_id] = item
-                    source = build_audio(fresh["url"], volume=vol)
+                    source = build_audio(fresh["url"], acodec=fresh.get("acodec"))
                     voice_client.play(
                         source, after=partial(after_play, guild_id, voice_client)
                     )
@@ -731,8 +729,7 @@ async def play_next(guild_id, voice_client):
                     continue
 
                 state.current_playing[guild_id] = file_rel_path
-                vol = state.tingkat_suara.get(guild_id, 0.5)
-                source = build_audio(str(path_full), volume=vol)
+                source = build_audio(str(path_full))
                 voice_client.play(
                     source, after=partial(after_play, guild_id, voice_client)
                 )
@@ -749,4 +746,5 @@ async def play_next(guild_id, voice_client):
                 continue
 
     state.current_playing.pop(guild_id, None)
+    save_queue(guild_id)
     print("gada lagu yang valid yang bisa di puter jir")

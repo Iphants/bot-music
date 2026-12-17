@@ -1,5 +1,6 @@
 from __future__ import annotations
 import os
+import sys
 import time
 import traceback
 import discord
@@ -182,6 +183,8 @@ async def create_embed_np(guild_id):
 def _detect_ext(b: bytes) -> str:
     if b.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
+    if b[:4] == b"RIFF" and b[8:12] == b"WEBP":
+        return "webp"
     if b.startswith(b"\xff\xd8\xff"):
         return "jpg"
     return "jpg"
@@ -352,8 +355,7 @@ def setup(bot: commands.Bot) -> None:
         player.ensure_deques(guild_id)
         try:
             state.current_playing[guild_id] = file_rel_path
-            volume = state.tingkat_suara.get(guild_id, 0.5)
-            source = player.build_audio(str(file_path_full), volume=volume)
+            source = player.build_audio(str(file_path_full))
             voice_client.play(
                 source, after=partial(player.after_play, guild_id, voice_client)
             )
@@ -441,8 +443,7 @@ def setup(bot: commands.Bot) -> None:
 
         try:
             stream_url = data["url"]
-            volume = state.tingkat_suara.get(guild_id, 0.5)
-            source = player.build_audio(stream_url, volume=volume)
+            source = player.build_audio(stream_url, acodec=data.get("acodec"))
 
             state.current_playing[guild_id] = yt_item
             voice_client.play(
@@ -452,26 +453,9 @@ def setup(bot: commands.Bot) -> None:
             state.paused_at.pop(guild_id, None)
             state.total_pause[guild_id] = 0
             save_queue(guild_id)
-
-            embed = discord.Embed(
-                title=yt_item["title"],
-                description=f"oleh {yt_item.get('uploader', 'unknown')}",
-                color=0x12D3D3,
-            )
-
-            if yt_item.get("thumbnail"):
-                embed.set_thumbnail(url=yt_item["thumbnail"])
-
-            if yt_item.get("duration"):
-                durasi = yt_item["duration"]
-                menit = durasi // 60
-                detik = durasi % 60
-                embed.add_field(name="Durasi", value=f"{menit}:{detik:02d}")
-
-            if yt_item.get("webpage_url"):
-                embed.add_field(name="Link", value=yt_item["webpage_url"], inline=False)
-
-            await ctx.send(embed=embed)
+            state.np_channel[guild_id] = ctx.channel.id
+            embed = await create_embed_np(guild_id)
+            await player.update_dashboard(ctx.channel, embed)
 
         except Exception as e:
             state.current_playing.pop(guild_id, None)
@@ -604,8 +588,7 @@ def setup(bot: commands.Bot) -> None:
             if not pertama.get("thumbnail"):
                 pertama["thumbnail"] = data.get("thumbnail")
 
-            volume = state.tingkat_suara.get(guild_id, 0.5)
-            source = player.build_audio(data["url"], volume=volume)
+            source = player.build_audio(data["url"], acodec=data.get("acodec"))
             state.current_playing[guild_id] = pertama
             voice_client.play(
                 source, after=partial(player.after_play, guild_id, voice_client)
@@ -730,13 +713,15 @@ def setup(bot: commands.Bot) -> None:
                     f"cover asli ({ext.upper()}, {size_kb}KB: {title})", file=file
                 )
             else:
+                out_ext = "jpg"
                 try:
                     comp = await loop.run_in_executor(None, _compress_preview, raw)
                 except Exception as e:
                     print(f"[THUMBNAIL] kompresi gagal, fallback raw: {e}")
                     comp = raw
+                    out_ext = _detect_ext(raw)
                 size_kb = len(comp) // 1024
-                fname = f"{base_nama}_preview.jpg"
+                fname = f"{base_nama}_preview.{out_ext}"
                 file = discord.File(fp=io.BytesIO(comp), filename=fname)
                 await ctx.send(f"cover preview ({size_kb}KB: {title})", file=file)
         except discord.HTTPException as e:
@@ -782,12 +767,14 @@ def setup(bot: commands.Bot) -> None:
     @commands.cooldown(1, 30, commands.BucketType.guild)
     @checks.is_dj_or_admin()
     async def refresh(ctx):
-        state.file_cache = music_cache.buat_music_cache()
+        msg = await ctx.send("lagi scan ulang library musik di background...")
+        proc = await asyncio.create_subprocess_exec(sys.executable, "-m", "app.indexer")
+        await proc.wait()
         state.metadata_cache.clear()
         state.cover_cache.clear()
-        state.cache_timestamp = time.time()
-        await ctx.send(
-            f"cache nya lu update nih: {len(state.file_cache)} entries lu mbut"
+        total = music_cache.hitung_total_lagu()
+        await msg.edit(
+            content=f"cache nya lu update nih: {total} lagu terindeks lu mbut"
         )
 
     @bot.command()
@@ -829,7 +816,7 @@ def setup(bot: commands.Bot) -> None:
             return
 
         state.np_channel[guild_id] = ctx.channel.id
-        await player.update_dashboard(ctx.channel, embed)
+        await player.update_dashboard(ctx.channel, embed, force_new=True)
 
     @bot.command()
     async def lyrics(ctx):
@@ -875,17 +862,6 @@ def setup(bot: commands.Bot) -> None:
                 return
         voice_client.stop()
         await ctx.send("skip dah ke lagu berikutnya")
-
-    @bot.command()
-    @checks.is_dj_or_admin()
-    async def volume(ctx, level: int):
-        guild_id = ctx.guild.id
-        async with player.kunci_lagu(guild_id):
-            if 0 <= level <= 100:
-                state.tingkat_suara[guild_id] = level / 100
-                await ctx.send(f"volume lu di atur di {level}")
-            else:
-                await ctx.send("atur volume sampe 0-100 dongok")
 
     @bot.command()
     async def repeat(ctx):
