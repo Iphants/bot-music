@@ -5,3 +5,4 @@ mutagen
 Pillow
 requests
 spotifyscraper
+rapidfuzz

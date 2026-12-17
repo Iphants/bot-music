@@ -56,6 +56,21 @@ def get_audio_metadata(file_path):
             or "Unknown"
         )
 
+    has_cover = False
+    try:
+        if isinstance(audio, FLAC) and audio.pictures:
+            has_cover = True
+        elif raw_tags:
+            if raw_tags.get("covr"):
+                has_cover = True
+            else:
+                for tag in raw_tags.values():
+                    if isinstance(tag, APIC) or hasattr(tag, "data"):
+                        has_cover = True
+                        break
+    except Exception:
+        has_cover = False
+
     return {
         "title": ambil(("title",), ("title", "TIT2", "\xa9nam")),
         "artist": ambil(
@@ -64,6 +79,8 @@ def get_audio_metadata(file_path):
         ),
         "album": ambil(("album",), ("album", "ALBUM", "TALB", "\xa9alb")),
         "duration": int(audio.info.length) if audio.info and audio.info.length else 0,
+        "bitrate": int(getattr(audio.info, "bitrate", 0) or 0) if audio.info else 0,
+        "has_cover": has_cover,
     }
 
 

@@ -81,27 +81,85 @@ def run_indexer() -> dict[str, int]:
             try:
                 meta = get_audio_metadata(full_path)
                 if meta:
+                    title = meta.get("title") or Path(rel_path).stem
+                    artist = meta.get("artist") or "Unknown"
+                    album = meta.get("album") or "Unknown"
+                    t_norm, a_norm, al_norm, f_norm, compact = db.make_search_fields(
+                        rel_path, title, artist, album
+                    )
+                    base_prio = db.compute_base_priority(
+                        rel_path,
+                        bitrate=int(meta.get("bitrate") or 0),
+                        has_cover=bool(meta.get("has_cover")),
+                    )
                     pending_rows.append(
                         (
                             rel_path,
                             mtime,
                             size,
-                            meta.get("title") or Path(rel_path).stem,
-                            meta.get("artist") or "Unknown",
-                            meta.get("album") or "Unknown",
+                            title,
+                            artist,
+                            album,
                             int(meta.get("duration") or 0),
                             0,
+                            t_norm,
+                            a_norm,
+                            al_norm,
+                            f_norm,
+                            compact,
+                            base_prio,
+                            base_prio,
                         )
                     )
                 else:
+                    stem = Path(rel_path).stem
+                    t_norm, a_norm, al_norm, f_norm, compact = db.make_search_fields(
+                        rel_path, stem, "", ""
+                    )
                     pending_rows.append(
-                        (rel_path, mtime, size, Path(rel_path).stem, "", "", 0, 1)
+                        (
+                            rel_path,
+                            mtime,
+                            size,
+                            stem,
+                            "",
+                            "",
+                            0,
+                            1,
+                            t_norm,
+                            a_norm,
+                            al_norm,
+                            f_norm,
+                            compact,
+                            0,
+                            0,
+                        )
                     )
                     errors += 1
             except Exception as e:
                 print(f"[INDEXER ERROR] {rel_path} -> {e}")
+                stem = Path(rel_path).stem
+                t_norm, a_norm, al_norm, f_norm, compact = db.make_search_fields(
+                    rel_path, stem, "", ""
+                )
                 pending_rows.append(
-                    (rel_path, mtime, size, Path(rel_path).stem, "", "", 0, 1)
+                    (
+                        rel_path,
+                        mtime,
+                        size,
+                        stem,
+                        "",
+                        "",
+                        0,
+                        1,
+                        t_norm,
+                        a_norm,
+                        al_norm,
+                        f_norm,
+                        compact,
+                        0,
+                        0,
+                    )
                 )
                 errors += 1
 
@@ -114,8 +172,10 @@ def run_indexer() -> dict[str, int]:
                 conn.executemany(
                     """
                     INSERT OR REPLACE INTO tracks
-                        (path, mtime, size, title, artist, album, duration, is_error)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        (path, mtime, size, title, artist, album, duration, is_error,
+                         title_norm, artist_norm, album_norm, full_norm, compact,
+                         base_priority, priority_score)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     pending_rows,
                 )
@@ -136,6 +196,7 @@ def run_indexer() -> dict[str, int]:
 
         changed = added + updated + deleted
         if changed > 0:
+            db.recompute_priority_scores(conn)
             conn.execute("INSERT INTO tracks_fts(tracks_fts) VALUES('rebuild')")
             conn.commit()
 
